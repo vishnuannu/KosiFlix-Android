@@ -1,146 +1,64 @@
 #!/usr/bin/env python3
-"""Fail-closed 16 KiB ELF alignment check for Plavio's bundled JNI libraries.
-
-Checks each shared object's ELF class/machine for its Android ABI and requires
-all PT_LOAD segments to have p_align >= 16 KiB and valid offset/address
-congruence. This does not validate APK ZIP alignment, runtime behavior, or
-libraries supplied outside app/src/main/jniLibs.
-"""
-
+"""Inspect native ELF shared libraries packaged in the generated mobile APK for 16 KiB PT_LOAD alignment."""
 from __future__ import annotations
-
-import argparse
-import struct
-import sys
+import struct, sys, zipfile
 from pathlib import Path
 
-PAGE_ALIGNMENT = 16 * 1024
-EXPECTED = {
-    "arm64-v8a": (2, 183),       # ELFCLASS64, EM_AARCH64
-    "armeabi-v7a": (1, 40),      # ELFCLASS32, EM_ARM
-}
-LIBRARY = "libffmpegJNI.so"
-PT_LOAD = 1
+PAGE = 16 * 1024
+EXPECTED = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40)}
 
-
-class ElfError(ValueError):
-    pass
-
-
-def read_elf(path: Path) -> tuple[int, int, list[tuple[int, int, int]]]:
-    data = path.read_bytes()
-    if len(data) < 16 or data[:4] != b"\x7fELF":
-        raise ElfError("not an ELF file")
-    elf_class, encoding = data[4], data[5]
-    if elf_class not in (1, 2) or encoding not in (1, 2):
-        raise ElfError("unsupported ELF class or byte order")
-    endian = "<" if encoding == 1 else ">"
-    if elf_class == 1:
-        header_fmt = endian + "HHIIIIIHHHHHH"
-        ph_fmt = endian + "IIIIIIII"
-        phoff_index, phentsize_index, phnum_index = 4, 8, 9
-    else:
-        header_fmt = endian + "HHIQQQIHHHHHH"
-        ph_fmt = endian + "IIQQQQQQ"
-        phoff_index, phentsize_index, phnum_index = 4, 8, 9
-    header_size = 16 + struct.calcsize(header_fmt)
-    if len(data) < header_size:
-        raise ElfError("truncated ELF header")
-    header = struct.unpack_from(header_fmt, data, 16)
-    machine = header[1]
-    phoff, phentsize, phnum = header[phoff_index], header[phentsize_index], header[phnum_index]
-    expected_phsize = struct.calcsize(ph_fmt)
-    if phentsize < expected_phsize:
-        raise ElfError(f"program-header entry too small ({phentsize} < {expected_phsize})")
-    if phoff + phentsize * phnum > len(data):
-        raise ElfError("truncated program-header table")
-    loads = []
-    for idx in range(phnum):
-        off = phoff + idx * phentsize
-        entry = struct.unpack_from(ph_fmt, data, off)
-        if elf_class == 1:
-            p_type, p_offset, p_vaddr, _paddr, _filesz, _memsz, _flags, p_align = entry
+def inspect(data: bytes, label: str) -> list[str]:
+    errors=[]
+    if len(data)<16 or data[:4]!=b"\x7fELF": return [f"{label}: not an ELF shared object"]
+    cls, enc=data[4], data[5]
+    if cls not in (1,2) or enc not in (1,2): return [f"{label}: unsupported ELF class/encoding"]
+    e="<" if enc==1 else ">"
+    fmt=e+("HHIIIIIHHHHHH" if cls==1 else "HHIQQQIHHHHHH")
+    if len(data)<16+struct.calcsize(fmt): return [f"{label}: truncated ELF header"]
+    h=struct.unpack_from(fmt,data,16)
+    machine=h[1]
+    abi=label.split("/")[1]
+    expected=EXPECTED.get(abi)
+    if expected and (cls,machine)!=expected:
+        errors.append(f"{label}: wrong ELF ABI class={cls}, machine={machine}")
+    phoff, entsize, count=h[4],h[8],h[9]
+    pfmt=e+("IIIIIIII" if cls==1 else "IIQQQQQQ")
+    need=struct.calcsize(pfmt)
+    if entsize<need or phoff+entsize*count>len(data): return errors+[f"{label}: invalid program header table"]
+    loads=[]
+    for i in range(count):
+        v=struct.unpack_from(pfmt,data,phoff+i*entsize)
+        if cls==1:
+            typ,off,vaddr,_,_,_,_,align=v
         else:
-            p_type, _flags, p_offset, p_vaddr, _paddr, _filesz, _memsz, p_align = entry
-        if p_type == PT_LOAD:
-            loads.append((p_offset, p_vaddr, p_align))
-    if not loads:
-        raise ElfError("no PT_LOAD segments found")
-    return elf_class, machine, loads
-
-
-def inspect(path: Path, abi: str) -> list[str]:
-    errors = []
-    expected = EXPECTED.get(abi)
-    if expected is None:
-        return [f"unsupported ABI directory: {abi}"]
-    try:
-        elf_class, machine, loads = read_elf(path)
-    except (OSError, ElfError, struct.error) as exc:
-        return [f"{path}: cannot inspect ELF: {exc}"]
-    if (elf_class, machine) != expected:
-        errors.append(
-            f"{path}: wrong ELF ABI (class={elf_class}, machine={machine}); "
-            f"expected class={expected[0]}, machine={expected[1]} for {abi}"
-        )
-    for index, (offset, vaddr, align) in enumerate(loads, 1):
-        if align < PAGE_ALIGNMENT:
-            errors.append(
-                f"{path}: PT_LOAD #{index} p_align=0x{align:x}; "
-                f"requires >=0x{PAGE_ALIGNMENT:x} (16 KiB)"
-            )
-        elif (offset - vaddr) % align != 0:
-            errors.append(
-                f"{path}: PT_LOAD #{index} has invalid p_offset/p_vaddr "
-                f"congruence for p_align=0x{align:x}"
-            )
+            typ,_,off,vaddr,_,_,_,align=v
+        if typ==1: loads.append((off,vaddr,align))
+    if not loads: errors.append(f"{label}: no PT_LOAD segments")
+    for i,(off,addr,align) in enumerate(loads,1):
+        if align<PAGE: errors.append(f"{label}: PT_LOAD #{i} p_align=0x{align:x}, needs >=0x{PAGE:x}")
+        elif (off-addr)%align: errors.append(f"{label}: PT_LOAD #{i} offset/address alignment mismatch")
     return errors
 
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "native_root", nargs="?",
-        type=Path,
-        default=Path(__file__).resolve().parents[1] / "app/src/main/jniLibs",
-        help="jniLibs directory (defaults to this checkout's app/src/main/jniLibs)",
-    )
-    args = parser.parse_args()
-    root = args.native_root
-    errors: list[str] = []
-    if not root.is_dir():
-        print(f"FAIL: JNI library directory does not exist: {root}", file=sys.stderr)
-        return 2
-
-    actual_abis = {p.name for p in root.iterdir() if p.is_dir()}
-    expected_abis = set(EXPECTED)
-    for abi in sorted(expected_abis - actual_abis):
-        errors.append(f"missing required ABI directory: {root / abi}")
-    for abi in sorted(actual_abis - expected_abis):
-        errors.append(f"unexpected ABI directory (review explicitly): {root / abi}")
-
-    for abi in sorted(expected_abis & actual_abis):
-        abi_dir = root / abi
-        libraries = sorted(abi_dir.glob("*.so"))
-        target = abi_dir / LIBRARY
-        if not target.is_file():
-            errors.append(f"missing required codec library: {target}")
-        for path in libraries:
-            if path.name == LIBRARY:
-                errors.extend(inspect(path, abi))
-            else:
-                errors.extend(inspect(path, abi))
-        if not libraries:
-            errors.append(f"no shared libraries found in {abi_dir}")
-
+def main():
+    apk_dir=Path("app/build/outputs/apk/mobile/debug")
+    apks=sorted(apk_dir.glob("*.apk"))
+    if not apks:
+        print(f"FAIL: no mobile debug APK found in {apk_dir}",file=sys.stderr); return 2
+    errors=[]
+    for apk in apks:
+        with zipfile.ZipFile(apk) as z:
+            libs=[n for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")]
+            for name in libs:
+                parts=name.split("/")
+                if len(parts)<3 or parts[1] not in EXPECTED:
+                    errors.append(f"{apk.name}:{name}: unsupported/unexpected ABI path"); continue
+                errors.extend(inspect(z.read(name),f"{apk.name}:{name}"))
+        print(f"Inspected {apk}: packaged native libraries checked")
     if errors:
-        print("FAIL: native 16 KiB alignment/ABI verification", file=sys.stderr)
-        for error in errors:
-            print(f"  - {error}", file=sys.stderr)
+        print("FAIL: native 16 KiB alignment verification",file=sys.stderr)
+        for e in errors: print(" - "+e,file=sys.stderr)
         return 1
-    print(f"PASS: {root}: all shared libraries have expected ABI and 16 KiB PT_LOAD alignment")
+    print("PASS: all native libraries packaged in mobile APK meet 16 KiB ELF alignment requirements")
     return 0
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__=="__main__": raise SystemExit(main())

@@ -13,11 +13,11 @@ android {
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.pulsestream.app"
+        applicationId = "com.kosiflix.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 153
-        versionName = "0.14.5"
+        versionCode = 154
+        versionName = "0.14.6-kf1"
         // Sentry DSN — a client ingest key (public by design, send-only).
         // Passed at build time via -PSENTRY_DSN=... like the gate key.
         buildConfigField(
