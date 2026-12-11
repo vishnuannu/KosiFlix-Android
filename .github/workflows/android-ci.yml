@@ -1,44 +1,48 @@
-name: Android Mobile CI
+name: KosiFlix Android Mobile Build
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Build and validate KosiFlix Mobile
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - name: Checkout
+      - name: Checkout source
         uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
-
-      - name: Source credential gate
+      - name: Check source for committed secrets
         run: python3 scripts/scan-source-secrets.py
-      - name: Build, test and lint mobile only
+      - name: Build, test, lint and inventory dependencies
         run: ./gradlew --no-daemon :app:assembleMobileDebug :app:testMobileDebugUnitTest :app:lintMobileDebug :app:writeMobileDependencyInventory
-      - name: Native compatibility release blocker
+      - name: Check native dependency alignment
         run: python3 scripts/check-native-alignment.py
-      - name: Upload validation reports
+      - name: Upload KosiFlix APK and reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-quality-reports
+          name: KosiFlix-Android-Mobile
           path: |
+            app/build/outputs/apk/mobile/debug/*.apk
             app/build/reports/
             app/build/test-results/
-
+          if-no-files-found: warn
+          retention-days: 14
