@@ -1903,6 +1903,20 @@ internal fun FullPageSourcePicker(
 ) {
     val palette = LocalPalette.current
     val browserState = rememberStreamBrowserState(streams)
+    // Hindi-first is scoped to this pre-playback picker only; the in-player
+    // source switcher and playback engine are deliberately untouched.
+    var hindiFirst by remember(streams) { mutableStateOf(true) }
+    val displayStreams = remember(browserState.filtered, hindiFirst) {
+        if (!hindiFirst) browserState.filtered else browserState.filtered.sortedBy { stream ->
+            val text = listOfNotNull(stream.title, stream.name, stream.filename).joinToString(" ").lowercase()
+            when {
+                Regex("""\\b(hindi|hin|hnd|हिंदी)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 0
+                Regex("""\\b(dual[ -]?audio|multi[ -]?audio|multi|multi[ -]?lang)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 1
+                Regex("""\\b(english|eng)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
+                else -> 3
+            }
+        }
+    }
     androidx.activity.compose.BackHandler(onBack = onBack)
     val pickerBody: @Composable () -> Unit = {
         Column(
@@ -2014,8 +2028,25 @@ internal fun FullPageSourcePicker(
                     com.pulsestream.app.ui.components.QualityPills(
                         browserState,
                         compact = true,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
                     )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { hindiFirst = !hindiFirst }) {
+                            Text(
+                                if (hindiFirst) "✓ Hindi first" else "Hindi first",
+                                color = if (hindiFirst) palette.accent else TextSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            if (hindiFirst) "Hindi → Multi Audio → English" else "Provider order",
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2078,7 +2109,7 @@ internal fun FullPageSourcePicker(
                         }
                     }
                     else -> streamListItems(
-                        streams = browserState.filtered,
+                        streams = displayStreams,
                         onPick = onPick,
                         onDownload = onDownload,
                         compact = true
