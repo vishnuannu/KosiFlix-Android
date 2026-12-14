@@ -1910,9 +1910,9 @@ internal fun FullPageSourcePicker(
         if (!hindiFirst) browserState.filtered else browserState.filtered.sortedBy { stream ->
             val text = listOfNotNull(stream.title, stream.name, stream.filename).joinToString(" ").lowercase()
             when {
-                Regex("""\\b(hindi|hin|hnd|हिंदी)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 0
-                Regex("""\\b(dual[ -]?audio|multi[ -]?audio|multi|multi[ -]?lang)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 1
-                Regex("""\\b(english|eng)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
+                Regex("""\b(hindi|hin|hnd|हिंदी)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 0
+                Regex("""\b(dual[ -]?audio|multi[ -]?audio|multi|multi[ -]?lang)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 1
+                Regex("""\b(english|eng)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> 2
                 else -> 3
             }
         }
